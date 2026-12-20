@@ -62,6 +62,7 @@ function M.fake_tmux(opts)
   local state = {
     ---every invocation, as the arguments after `tmux -S <socket>`
     calls = {},
+    waits = 0,
     ---every detached invocation, same form
     spawned = {},
     ---which edges of the tmux window the active pane sits against
@@ -121,6 +122,13 @@ function M.fake_tmux(opts)
       state.panes = state.panes + 1
       return ''
     end,
+    ['if-shell'] = function()
+      if state.options['@pane-is-vim'] == '1' then
+        return 'nested\n'
+      end
+      state.options['@pane-is-vim'] = '1'
+      return ''
+    end,
     ['show-options'] = function(args)
       return tostring(state.options[args[#args]] or '') .. '\n'
     end,
@@ -139,11 +147,13 @@ function M.fake_tmux(opts)
   tmux.set_runner(function(cmd)
     local args = M.tmux_args(cmd)
     table.insert(state.calls, args)
-    if state.fail or vim.tbl_contains(state.fail_on, args[1]) then
-      return '', 1
-    end
+    local failed = state.fail or vim.tbl_contains(state.fail_on, args[1])
     local handler = handlers[args[1]]
-    return handler and handler(args) or '', 0
+    local output = not failed and handler and handler(args) or ''
+    return function()
+      state.waits = state.waits + 1
+      return output, failed and 1 or 0
+    end
   end, function(cmd)
     table.insert(state.spawned, M.tmux_args(cmd))
     return not state.fail
