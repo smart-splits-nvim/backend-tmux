@@ -24,13 +24,31 @@ local nested = false
 ---which would then never clear the marker on the way out.
 local activated = false
 
+---@type (fun(): boolean|nil)?
+local pending
+
+---Finish any outstanding claim before changing the marker, even on a quick exit.
+local function resolve_claim()
+  if pending then
+    local owner = pending()
+    pending = nil
+    nested = owner == true
+    activated = owner == false
+  end
+end
+
 ---@return boolean
 function M.is_nested()
+  resolve_claim()
   return nested
 end
 
 ---@param value boolean
 local function set_marker(value)
+  resolve_claim()
+  if not activated then
+    return
+  end
   local pane = tmux.pane_id()
   if not pane then
     return
@@ -55,23 +73,15 @@ function M.activate()
     return
   end
 
+  resolve_claim()
   if nested then
     return
   end
-  if not activated then
-    -- The marker is already claimed, so an outer Neovim is running in this
-    -- pane. Clearing it when this inner instance quits would leave that outer
-    -- one invisible to tmux for the rest of its life.
-    nested = tmux.get_pane_is_vim(pane)
-    if nested then
-      return
-    end
-    activated = true
+  if activated then
+    set_marker(true)
+  else
+    pending = tmux.claim_pane(pane)
   end
-
-  -- now as well as on resume: core may be lazy loaded, in which case `VimEnter`
-  -- fired long before this ran
-  set_marker(true)
 
   local group = vim.api.nvim_create_augroup(AUGROUP, { clear = true })
   vim.api.nvim_create_autocmd('VimResume', {
@@ -93,13 +103,17 @@ function M.activate()
     desc = 'tmux: hand C-hjkl back to the shell',
     callback = function()
       -- detached, because the write has to outlive the process making it
-      tmux.set_pane_is_vim_detached(pane, false)
+      resolve_claim()
+      if activated then
+        tmux.set_pane_is_vim_detached(pane, false)
+      end
     end,
   })
 end
 
 ---Drop the autocommands and the lifecycle flags. For tests.
 function M.reset()
+  pending = nil
   nested = false
   activated = false
   pcall(vim.api.nvim_del_augroup_by_name, AUGROUP)

@@ -39,19 +39,22 @@ local SPLIT_FLAGS = {
 
 M.DIRECTION_KEYS = DIRECTION_KEYS
 
----Run a tmux command and wait for it. Returns stdout and the exit code; the
----code is negative when the process could not be run at all.
+---Start a tmux command and return a function that collects its result.
 ---@param cmd string[]
 ---@param timeout integer
----@return string|nil stdout, integer code
-local function default_runner(cmd, timeout)
-  local ok, result = pcall(function()
-    return vim.system(cmd, { text = true, timeout = timeout }):wait()
-  end)
-  if not ok or type(result) ~= 'table' then
-    return nil, -1
+---@return fun(): string|nil, integer
+local function default_start(cmd, timeout)
+  local ok, job = pcall(vim.system, cmd, { text = true, timeout = timeout })
+  return function()
+    if not ok then
+      return nil, -1
+    end
+    local success, result = pcall(job.wait, job)
+    if not success or type(result) ~= 'table' then
+      return nil, -1
+    end
+    return result.stdout or '', result.code
   end
-  return result.stdout or '', result.code
 end
 
 ---Start a tmux command without waiting for it.
@@ -62,19 +65,19 @@ local function default_spawner(cmd)
   return ok and type(job) == 'number' and job > 0
 end
 
-local runner = default_runner
+local start = default_start
 local spawner = default_spawner
 
 ---Replace the process runners. Tests use this; nothing else should.
----@param run? fun(cmd: string[], timeout: integer):string|nil, integer
+---@param run? fun(cmd: string[], timeout: integer):fun(): string|nil, integer
 ---@param spawn? fun(cmd: string[]):boolean
 function M.set_runner(run, spawn)
-  runner = run or default_runner
+  start = run or default_start
   spawner = spawn or default_spawner
 end
 
 function M.reset_runner()
-  runner = default_runner
+  start = default_start
   spawner = default_spawner
 end
 
@@ -130,7 +133,7 @@ function M.exec(args)
   if not cmd then
     return nil, -1
   end
-  return runner(cmd, config.options.timeout)
+  return start(cmd, config.options.timeout)()
 end
 
 ---@param args (string|number)[]
@@ -234,6 +237,38 @@ function M.get_pane_is_vim(pane)
   return tonumber(vim.trim(out or '')) == 1
 end
 
+---Ask tmux to claim the pane unless an outer Neovim owns it. Return a
+---function that waits for the result only when ownership matters.
+---@param pane string
+---@return fun(): boolean|nil nested True for an outer owner, nil on failure.
+function M.claim_pane(pane)
+  -- The branch is parsed as a tmux command, so only interpolate a pane ID.
+  if not pane:match('^%%%d+$') then
+    return function()
+      return nil
+    end
+  end
+  local cmd = M.argv({
+    'if-shell',
+    '-F',
+    '-t',
+    pane,
+    '#{==:#{@pane-is-vim},1}',
+    'display-message -p nested',
+    'set-option -p -t ' .. pane .. ' @pane-is-vim 1',
+  })
+  local wait = cmd and start(cmd, config.options.timeout)
+  return function()
+    if wait then
+      local out, code = wait()
+      if code == 0 then
+        return vim.trim(out or '') == 'nested'
+      end
+    end
+    return nil
+  end
+end
+
 ---@param pane string
 ---@param value boolean
 ---@return boolean
@@ -273,7 +308,7 @@ end
 ---@return string|nil version
 function M.version()
   local cmd = M.argv({ '-V' }) or { 'tmux', '-V' }
-  local out, code = runner(cmd, config.options.timeout)
+  local out, code = start(cmd, config.options.timeout)()
   if code ~= 0 or not out or #vim.trim(out) == 0 then
     return nil
   end

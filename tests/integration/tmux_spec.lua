@@ -187,7 +187,9 @@ describe('tmux integration', function()
     it('is set while Neovim owns the pane and cleared when it leaves', function()
       assert.are.equal('', pane_is_vim(pane))
       activate.activate()
-      assert.are.equal('1', pane_is_vim(pane))
+      assert.is_true(vim.wait(5000, function()
+        return pane_is_vim(pane) == '1'
+      end, 10))
 
       vim.api.nvim_exec_autocmds('VimLeavePre', {})
       -- cleared by a detached process, so it lands slightly after we ask
@@ -195,6 +197,16 @@ describe('tmux integration', function()
         return pane_is_vim(pane) == '0'
       end, 50)
       assert.is_true(cleared, 'marker was ' .. pane_is_vim(pane))
+    end)
+
+    it('claims the Neovim pane even when another pane is active', function()
+      tmux_raw({ 'split-window', '-h' })
+      local other = assert(active_pane())
+      assert.are_not.equal(pane, other)
+      activate.activate()
+      assert.is_false(activate.is_nested())
+      assert.are.equal('1', pane_is_vim(pane))
+      assert.are.equal('', pane_is_vim(other))
     end)
 
     it('follows suspend and resume', function()
